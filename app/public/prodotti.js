@@ -161,14 +161,15 @@ function editProduct(p, { barcode, variantId, categoryId, onSaved } = {}) {
       id: v.id,
       size: input(v.size, { placeholder: '—', onchange: drawPhotos }), color: input(v.color, { placeholder: '—', onchange: drawPhotos }),
       barcode: input(v.barcode, { class: 'code', placeholder: 'automatico' }),
-      stock: v.id ? null : input('', { inputMode: 'decimal', placeholder: '0' }),
+      stock: input(v.id ? String(v.stock).replace('.', ',') : '', { class: 'stock', inputMode: 'decimal', placeholder: '0' }),
+      was: v.id ? String(v.stock).replace('.', ',') : null,
       min: input(v.min_stock ? num(v.min_stock) : '', { inputMode: 'decimal', placeholder: '—' }),
       price: input(decimal(v.price), { inputMode: 'decimal', placeholder: 'uguale' }),
     };
     const key = v.color || v.size;
     if (key && v.image) colorPhotos.set(key, v.image);
     r.el = h('tr', {}, h('td', { style: 'width:12%' }, r.size), h('td', { style: 'width:16%' }, r.color), h('td', {}, r.barcode),
-      h('td', { style: 'width:11%' }, r.stock || h('b', {}, num(v.stock)),
+      h('td', { style: 'width:11%' }, r.stock,
         v.id ? h('div', { class: 'mute dates' }, `inserita: ${insertedText(v.created_at)}`, v.updated_at ? h('div', {}, `modificata: ${day(v.updated_at)}`) : null) : null), h('td', { style: 'width:10%' }, r.min), h('td', { style: 'width:12%' }, r.price),
       h('td', { class: 'r' },
         v.id ? button('Etichetta', () => labelDialog(p, v), 'small') : null, ' ',
@@ -226,9 +227,15 @@ function editProduct(p, { barcode, variantId, categoryId, onSaved } = {}) {
       h('div', { class: 'scroll' }, h('table', { class: 'variants' }, h('thead', {}, h('tr', {},
         ['Taglia', 'Colore', 'Codice a barre (scansiona qui)', 'Quantità', 'Scorta min.', 'Prezzo €', ''].map((t) => h('th', {}, t)))), tbody)),
       h('div', { class: 'row', style: 'margin-top:8px' }, button('Aggiungi una riga', () => addRow(), 'small', 'piu'),
-        h('span', { class: 'mute' }, p ? 'La quantità cambia con acquisti, vendite, perdite e inventario.' : 'Senza codice ne viene creato uno da stampare.')),
+        h('span', { class: 'mute' }, p ? 'Scrivi la quantità giusta per correggerla. Per la merce che arriva usa Acquisti.' : 'Senza codice ne viene creato uno da stampare.')),
       photos));
 
+  const fixedStock = (text) => {
+    if (text.trim() === '') return null;
+    const n = parseNum(text);
+    if (!(n >= 0)) throw new Error('Quantità non valida');
+    return n;
+  };
   const optionalCents = (v) => (v.trim() === '' ? null : cents(v));
   const dlg = modal(p ? p.name : 'Nuovo prodotto', content, {
     saveLabel: p ? 'Salva le modifiche' : 'Salva prodotto',
@@ -242,7 +249,9 @@ function editProduct(p, { barcode, variantId, categoryId, onSaved } = {}) {
         unit, image, price: cents(f.price.value), cost: cents(f.cost.value), vat: parseNum(f.vat.value), description: f.description.value,
         variants: rows.map((r) => ({ id: r.id, size: r.size.value, color: r.color.value, barcode: r.barcode.value,
           image: colorPhotos.get(photoKey(r)) || null,
-          initial: r.stock ? parseNum(r.stock.value) : 0, min_stock: parseNum(r.min.value), price: optionalCents(r.price.value) })),
+          initial: r.id ? 0 : parseNum(r.stock.value),
+          // La quantità si manda solo se è stata cambiata a mano.
+          stock: r.id && r.stock.value.trim() !== r.was ? fixedStock(r.stock.value) : null, min_stock: parseNum(r.min.value), price: optionalCents(r.price.value) })),
       });
       toast('Prodotto salvato');
       if (onSaved) { await reload(); onSaved(saved.id); } else await refresh();

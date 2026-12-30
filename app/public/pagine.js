@@ -28,7 +28,7 @@ async function refresh() { await reload(); await render(); }
 const itemCell = (photo, name, detail) => h('div', { class: 'cell' }, thumb(photo, name), h('div', {}, name, detail ? h('div', { class: 'mute' }, detail) : null));
 const tracksStock = (i) => i.unit !== 'servizio';
 const photoOf = (variantId) => allItems().find((i) => i.id === variantId)?.photo;
-const TYPE_NAMES = { iniziale: 'Giacenza iniziale', carico: 'Carico', vendita: 'Vendita', reso: 'Reso', annullo: 'Annullo', perdita: 'Perdita', inventario: 'Inventario' };
+const TYPE_NAMES = { iniziale: 'Giacenza iniziale', carico: 'Carico', vendita: 'Vendita', reso: 'Reso', annullo: 'Annullo', perdita: 'Perdita', inventario: 'Inventario', rettifica: 'Correzione a mano' };
 
 function lossDialog() {
   let chosen = null;

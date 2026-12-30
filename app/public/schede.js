@@ -122,13 +122,17 @@ pages.inventario = async (view, arg) => {
   const inv = list.find((x) => x.id === Number(arg));
   if (!inv) { location.hash = 'magazzino'; return; }
   const rows = inventoryRows(inv, stats);
-  const state = inv.applied_at ? `Applicato il ${dateIt(inv.applied_at)}` : `In corso · ultimo salvataggio ${dateIt(inv.updated_at)}`;
+  const state = inv.applied_at ? `Completato il ${dateIt(inv.applied_at)}` : `Da completare · ultimo salvataggio ${dateIt(inv.updated_at)}`;
+  const counted = rows.filter((r) => r.counted !== null);
+  const complete = () => completeInventory({ id: inv.id, counted: counted.length, different: counted.filter((r) => r.diff).length, selection: rows.map((r) => r.id) });
   const back = () => { tab.magazzino = 'inventari'; location.hash = 'magazzino'; };
   const print = () => printNode(h('div', { class: 'report' }, h('h1', {}, inv.name), h('p', {}, `${state} · ${describeFilters({ ...noFilters(), ...inv.filters })}`),
     inventoryKpis(rowTotals(rows)), Object.values(INVENTORY_PARTS).map(([title, build]) => h('div', {}, h('h2', {}, title), build(rows)))));
   view.append(header(inv.name, describeFilters({ ...noFilters(), ...inv.filters }),
     button('← Inventari', back), button('Esporta (Excel)', () => exportInventory(inv, rows)), button('Stampa o PDF', print),
-    inv.applied_at ? button('Ripeti', () => copyInventory(inv), 'primary') : button('Conta e modifica', () => inventoryEditor(inv), 'primary')),
+    inv.applied_at ? button('Ripeti', () => copyInventory(inv), 'primary') : button('Conta e modifica', () => inventoryEditor(inv), counted.length ? '' : 'primary'),
+    !inv.applied_at && counted.length ? button('Completa e aggiorna il magazzino', complete, 'primary') : null),
+  inv.applied_at ? null : h('div', { class: 'banner' }, 'Il magazzino non è ancora aggiornato: lo sarà quando completi l’inventario.'),
   h('div', { class: 'row', style: 'margin-bottom:16px' }, badge(state, inv.applied_at ? 'ok' : 'warn'), badge(`Creato il ${day(inv.created_at)}`),
     h('span', { style: 'flex:1' }), button('Elimina', () => removeInventory(inv, back), 'small danger')),
   inventoryKpis(rowTotals(rows)),

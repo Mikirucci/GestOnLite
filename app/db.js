@@ -320,6 +320,14 @@ function saveProductInTx(body) {
       const initial = quantity(v.initial || 0, { zero: true });
       if (initial && unit !== 'servizio') move(vid, 'iniziale', initial, cost, 'Giacenza iniziale');
     }
+    // Quantità corretta a mano: resta scritta nei movimenti.
+    if (before && unit !== 'servizio' && (v.stock ?? '') !== '') {
+      const fix = round3(quantity(v.stock, { zero: true }) - before.stock);
+      if (fix) {
+        move(vid, 'rettifica', fix, cost, 'Correzione dalla scheda prodotto');
+        run('UPDATE products SET updated_at=? WHERE id=?', now(), id);
+      }
+    }
     if (!barcode) {
       let code = ean13(vid);
       for (let n = 1; get('SELECT 1 FROM variants WHERE barcode=? AND id<>?', code, vid); n++) code = ean13(vid + n * 1e7);
@@ -328,7 +336,7 @@ function saveProductInTx(body) {
     run('UPDATE variants SET image=? WHERE id=?', imageName(v.image), vid);
     if (before) {
       const after = get('SELECT * FROM variants WHERE id=?', vid);
-      if (['size', 'color', 'barcode', 'price', 'min_stock', 'image'].some((f) => before[f] !== after[f])) {
+      if (['size', 'color', 'barcode', 'price', 'min_stock', 'image', 'stock'].some((f) => before[f] !== after[f])) {
         run('UPDATE variants SET updated_at=? WHERE id=?', now(), vid);
       }
     }
@@ -489,7 +497,15 @@ function createLoss(body) {
 
 // ---------- inventari salvati ----------
 const parseInventory = (r) => ({ ...r, filters: JSON.parse(r.filters), items: JSON.parse(r.items) });
-const inventories = () => all('SELECT * FROM inventories ORDER BY applied_at IS NOT NULL, updated_at DESC, id DESC').map(parseInventory);
+// Una correzione a mano fatta dopo aver contato un pezzo non va corretta una seconda volta.
+// "m" è l'ultimo movimento esistente al momento del conteggio.
+function withFixes(inv) {
+  if (inv.applied_at) return inv;
+  const items = inv.items.map((i) => ({ ...i, e: round3(i.e + get(`SELECT COALESCE(SUM(qty),0) AS q FROM movements
+    WHERE variant_id=? AND type='rettifica' AND id>?`, i.variant_id, i.m ?? 0).q) }));
+  return { ...inv, items };
+}
+const inventories = () => all('SELECT * FROM inventories ORDER BY applied_at IS NOT NULL, updated_at DESC, id DESC').map(parseInventory).map(withFixes);
 function inventory(id) {
   const row = get('SELECT * FROM inventories WHERE id=?', Number(id)) || fail('Inventario non trovato');
   return parseInventory(row);
@@ -506,7 +522,8 @@ function saveInventory(body) {
       const v = variantById(l.variant_id);
       const n = quantity(l.n, { zero: true });
       const kept = old.get(v.id);
-      return { variant_id: v.id, n, e: kept && kept.n === n ? kept.e : v.stock };
+      if (kept && kept.n === n) return { variant_id: v.id, n, e: kept.e, m: kept.m };
+      return { variant_id: v.id, n, e: v.stock, m: get('SELECT COALESCE(MAX(id),0) AS m FROM movements').m };
     });
     const name = text(body.name, 80) || 'Inventario';
     const filters = JSON.stringify(Object.fromEntries(Object.entries(body.filters || {}).map(([k, v]) => [text(k, 20), text(v, 100)])));
@@ -521,7 +538,7 @@ function saveInventory(body) {
 
 function applyInventory(id, selection) {
   return tx(() => {
-    const inv = inventory(id);
+    const inv = withFixes(inventory(id));
     if (inv.applied_at) fail('Questo inventario è già stato applicato');
     let changed = 0;
     const done = [];

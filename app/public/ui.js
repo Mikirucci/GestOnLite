@@ -1,6 +1,6 @@
 'use strict';
 // Funzioni comuni. I dati entrano sempre nella pagina come testo, mai come HTML.
-const APP_VERSION = 6; // uguale a VERSION in server.js
+const APP_VERSION = 7; // uguale a VERSION in server.js
 const S = { settings: {}, categories: [], suppliers: [], customers: [], products: [], lossReasons: [], boughtFrom: {} };
 const pages = {};
 
@@ -108,7 +108,7 @@ function modal(title, content, { onSave, saveLabel = 'Salva', narrow = false, ex
     if (!onSave || save.disabled) return;
     save.disabled = true;
     err.textContent = '';
-    try { await onSave(); dlg.close(); }
+    try { if (await onSave() !== false) dlg.close(); }
     catch (ex) { err.textContent = ex.message; err.scrollIntoView({ block: 'nearest' }); }
     finally { save.disabled = false; }
   } },

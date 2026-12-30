@@ -129,6 +129,17 @@ pages.magazzino = async (view) => {
 };
 
 // ---------- inventari salvati ----------
+function completeInventory({ id, counted, different, selection, done }) {
+  confirmBox('Completare l’inventario?', `Hai contato ${counted} articoli: ${different} hanno una differenza e la loro quantità in magazzino diventa quella contata, in più o in meno. Gli articoli non contati non cambiano.`, async () => {
+    await api(`/api/inventories/${id}/apply`, { selection });
+    done?.();
+    tab.magazzino = 'inventari';
+    await reload();
+    if (location.hash === '#inventario/' + id) await render(); else location.hash = 'inventario/' + id;
+    toast('Inventario completato: magazzino aggiornato');
+  }, 'Aggiorna il magazzino');
+}
+
 // Il conteggio lasciato a metà con la versione precedente diventa un inventario salvato.
 async function importOldCount() {
   const old = load('stocktake', []);
@@ -152,7 +163,7 @@ function inventoryCards(view, list) {
       h('div', { class: 'mosaic row4' }, [0, 1, 2, 3].map((n) => (pics[n] ? thumb(pics[n].photo, pics[n].name, 'fill') : h('div', { class: 'thumb fill' })))),
       h('div', { class: 'name' }, inv.name),
       h('div', { class: 'mute' }, describeFilters(inv.filters)),
-      h('div', { class: 'meta' }, inv.applied_at ? badge('Applicato', 'ok') : badge('In corso', 'warn'), h('span', { class: 'mute' }, dateIt(inv.applied_at || inv.updated_at).slice(0, 10))),
+      h('div', { class: 'meta' }, inv.applied_at ? badge('Completato', 'ok') : badge('Da completare', 'warn'), h('span', { class: 'mute' }, dateIt(inv.applied_at || inv.updated_at).slice(0, 10))),
       h('div', { class: 'meta' }, h('span', { class: 'mute' }, 'Acquisto'), h('b', {}, money(t.cost))),
       h('div', { class: 'meta' }, h('span', { class: 'mute' }, 'Vendita'), h('b', {}, money(t.price))),
       h('div', { class: 'meta' }, h('span', {}, `${t.counted} di ${t.articles} contati`),
@@ -296,29 +307,23 @@ function inventoryEditor(saved) {
   const panel = filterPanel(f, (reset) => { if (reset) search.value = ''; lastScanned = null; touch(); draw(); });
 
   let dlg;
-  const apply = guard(async () => {
+  // Chiude il conteggio: salva, chiede conferma e corregge il magazzino.
+  const complete = async () => {
     const rows = counted();
-    if (!rows.length) return toast('Non hai ancora contato niente', true);
+    if (!rows.length) throw new Error('Non hai ancora contato niente');
     changed = true;
     await save();
-    const different = rows.filter(([vid]) => diffOf(byId.get(vid))).length;
-    confirmBox('Applicare le differenze?', `Hai contato ${rows.length} articoli: ${different} hanno una differenza e la loro quantità in magazzino verrà corretta. Gli articoli non contati non cambiano.`, async () => {
-      await api(`/api/inventories/${id}/apply`, { selection: items.filter((i) => matchItem(i, f)).map((i) => i.id) });
-      applied = true;
-      dlg.close();
-      tab.magazzino = 'inventari';
-      await reload();
-      if (location.hash === '#inventario/' + id) await render(); else location.hash = 'inventario/' + id;
-      toast('Inventario applicato');
-    }, 'Applica');
-  });
+    completeInventory({ id, counted: rows.length, different: rows.filter(([vid]) => diffOf(byId.get(vid))).length,
+      selection: items.filter((i) => matchItem(i, f)).map((i) => i.id), done: () => { applied = true; dlg.close(); } });
+    return false;
+  };
 
   dlg = modal(saved?.id ? 'Riprendi l’inventario' : 'Nuovo inventario', h('div', {},
     h('div', { class: 'section' }, field('Nome di questo inventario', name)),
     h('div', { class: 'section' }, h('h3', { style: 'margin-bottom:10px' }, 'Cosa vuoi contare'), search, panel),
     h('div', { class: 'section' }, views, summary, body)), {
-    saveLabel: 'Salva e chiudi', cancelLabel: 'Chiudi', onSave: async () => { changed = true; await save(); },
-    extra: [button('Applica le differenze', apply, 'primary'),
+    saveLabel: 'Completa e aggiorna il magazzino', cancelLabel: 'Salva, continuo dopo', onSave: complete,
+    extra: [
       saved?.id ? button('Elimina', () => removeInventory(saved, () => { applied = true; dlg.close(); }), 'danger') : null].filter(Boolean),
     onClose: guard(async () => {
       await save();
