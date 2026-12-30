@@ -1,6 +1,6 @@
 'use strict';
 // Funzioni comuni. I dati entrano sempre nella pagina come testo, mai come HTML.
-const APP_VERSION = 5; // uguale a VERSION in server.js
+const APP_VERSION = 6; // uguale a VERSION in server.js
 const S = { settings: {}, categories: [], suppliers: [], customers: [], products: [], lossReasons: [], boughtFrom: {} };
 const pages = {};
 
@@ -82,7 +82,7 @@ function buildNav() {
   const page = location.hash.slice(1).split('/')[0];
   const current = { inventario: 'magazzino', prodotto: 'prodotti' }[page] || (pages[page] ? page : 'cassa');
   document.getElementById('nav').replaceChildren(
-    h('div', { class: 'brand' }, S.settings.shop_name || 'Gestionale'),
+    h('div', { class: 'brand' }, S.settings.shop_name || 'Gestionale', h('div', { style: 'font-size:12px;font-weight:400;opacity:.7' }, `versione ${APP_VERSION}`)),
     ...NAV.map(([title, links]) => h('div', { class: 'navgroup' }, h('span', {}, title),
       links.map(([id, label]) => h('a', { href: '#' + id, class: id === current ? 'on' : '', title: label }, icon(id), h('span', {}, label))))));
 }
