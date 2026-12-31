@@ -7,15 +7,15 @@ const tabBar = (page, items) => tabs(items, tab[page], (id) => { tab[page] = id;
 let renderCount = 0;
 async function render() {
   const [page, arg] = location.hash.slice(1).split('/');
-  const name = pages[page] ? page : 'cassa';
+  const name = pages[page] ? page : 'panoramica';
   const turn = ++renderCount;
   const view = h('div', {});
   currentScan = null;
   buildNav();
   document.getElementById('view').replaceChildren(view);
-  // Dopo un aggiornamento la vecchia finestra nera può essere ancora aperta: va riavviata.
+  // Dopo un aggiornamento la vecchia finestra può essere ancora aperta: va riavviata.
   if (S.version !== APP_VERSION) {
-    view.append(h('div', { class: 'banner' }, 'Il programma è stato aggiornato: chiudi la finestra nera del gestionale e riaprila con "Avvia".'));
+    view.append(h('div', { class: 'banner' }, 'Il programma è stato aggiornato: chiudi il gestionale e riaprilo.'));
     return;
   }
   try {
@@ -51,15 +51,21 @@ function lossDialog() {
 
 // ---------- acquisti e fornitori ----------
 pages.acquisti = async (view) => {
-  const purchases = await api('/api/purchases');
+  const [purchases, expected] = await Promise.all([api('/api/purchases'), api('/api/arrivals')]);
   view.append(header('Acquisti', 'La merce che arriva e i fornitori.',
-    button('Nuovo fornitore', () => contactDialog('suppliers')), button('Carica merce', purchaseDialog, 'primary', 'piu')),
+    button('Nuovo fornitore', () => contactDialog('suppliers')), button('Merce in arrivo', () => eventDialog({ type: 'merce' })), button('Carica merce', purchaseDialog, 'primary', 'piu')),
   tabBar('acquisti', [['carichi', 'Carichi di merce'], ['fornitori', `Fornitori (${S.suppliers.length})`]]));
   if (tab.acquisti === 'fornitori') {
     view.append(card(S.suppliers.length ? table(['Nome', 'Indirizzo', 'Telefono', 'Email', 'P.IVA', 'Note'], S.suppliers.map((s) => h('tr', { class: 'click', onclick: () => contactDialog('suppliers', s) },
       h('td', {}, itemCell(null, s.name)), h('td', {}, s.address, h('div', { class: 'mute' }, [s.cap, s.city].filter(Boolean).join(' '))), h('td', {}, s.phone), h('td', {}, s.email), h('td', {}, s.vat_number), h('td', { class: 'mute' }, s.notes))))
       : empty('acquisti', 'Aggiungi i fornitori da cui compri.', button('Nuovo fornitore', () => contactDialog('suppliers'), 'primary'))));
     return;
+  }
+  if (expected.length) {
+    view.append(card(h('h2', {}, 'In arrivo'), expected.map((e) => h('div', { class: 'agenda-row' }, dateBlock(e.day),
+      h('div', { class: 'grow' }, h('b', {}, e.title), h('div', { class: 'mute' }, [e.supplier, e.time, e.note].filter(Boolean).join(' · '))),
+      e.day < today() ? badge('in ritardo', 'warn') : null,
+      button('Modifica', () => eventDialog(e), 'small'), button('È arrivata', () => purchaseDialog({ arrival: e }), 'small primary')))));
   }
   view.append(card(purchases.length ? table(['Quando', 'Fornitore', 'Documento', 'Articoli', '>Totale'], purchases.map((p) => h('tr', {},
     h('td', { class: 'mute' }, dateIt(p.ts)), h('td', {}, p.supplier || '—'), h('td', {}, p.doc), h('td', { class: 'mute' }, p.summary), h('td', { class: 'r' }, money(p.total)))))
@@ -85,7 +91,7 @@ function contactDialog(kind, row) {
   if (!row) f.name.focus();
 }
 
-function purchaseDialog() {
+function purchaseDialog({ arrival } = {}) {
   const lines = [];
   const body = h('div', {});
   const total = h('span', {});
@@ -103,7 +109,7 @@ function purchaseDialog() {
     else lines.push({ item: i, qty: input('1', { style: 'width:90px', inputMode: 'decimal', oninput: sum }), cost: input(decimal(i.product.cost), { style: 'width:110px', inputMode: 'decimal', oninput: sum }) });
     draw();
   }, { filter: tracksStock });
-  const supplier = select([['', 'Nessuno'], ...S.suppliers.map((s) => [s.id, s.name])], '');
+  const supplier = select([['', 'Nessuno'], ...S.suppliers.map((s) => [s.id, s.name])], arrival?.supplier_id);
   const doc = input('', { placeholder: 'Numero fattura o DDT' });
   draw();
   modal('Carica merce', h('div', {},
@@ -112,7 +118,7 @@ function purchaseDialog() {
       h('div', { class: 'total' }, h('span', {}, 'Totale senza IVA'), total))), {
     saveLabel: 'Registra il carico',
     onSave: async () => {
-      await api('/api/purchases', { supplier_id: supplier.value, doc: doc.value,
+      await api('/api/purchases', { supplier_id: supplier.value, doc: doc.value, event_id: arrival?.id,
         items: lines.map((l) => ({ variant_id: l.item.id, qty: parseNum(l.qty.value), unit_cost: cents(l.cost.value) })) });
       await refresh(); toast('Merce caricata in magazzino');
     },
@@ -233,7 +239,7 @@ pages.spese = async (view) => {
   view.append(header('Spese', 'Affitto, bollette e altri costi. La merce si registra in Acquisti, non qui.', button('Nuova spesa', add, 'primary', 'piu')),
     h('div', { class: 'kpis' }, kpi('Questo mese', money(sum(monthStart()))), kpi('Quest’anno', money(sum(today().slice(0, 4) + '-01-01')))),
     card(list.length ? table(['Data', 'Tipo', 'Descrizione', '>Importo', ''], list.map((x) => h('tr', {},
-      h('td', {}, dateIt(x.day)), h('td', {}, badge(x.category)), h('td', {}, x.description), h('td', { class: 'r' }, h('b', {}, money(x.amount))),
+      h('td', {}, dateIt(x.day)), h('td', {}, x.workshop_id ? h('a', { href: '#workshop/' + x.workshop_id }, badge(x.category, 'ok')) : badge(x.category)), h('td', {}, x.description), h('td', { class: 'r' }, h('b', {}, money(x.amount))),
       h('td', { class: 'r' }, button('Elimina', () => confirmBox('Eliminare la spesa?', `${x.category} ${money(x.amount)}`, async () => {
         await api('/api/expenses/' + x.id, null, 'DELETE'); await render();
       }, 'Elimina'), 'small danger')))))
@@ -368,16 +374,16 @@ async function updatePanel(view) {
   const u = await api('/api/update');
   view.append(card(h('h2', {}, `Versione installata: ${u.versione}`),
     u.fallita ? h('div', { class: 'banner' }, `L’ultimo aggiornamento (versione ${u.fallita}) non è partito: il gestionale è tornato alla versione precedente. Avvisa chi ti ha fornito il programma.`) : null,
-    !u.attivo ? h('p', { class: 'mute' }, 'Gli aggiornamenti online non sono ancora attivati su questo programma.')
+    !u.attivo ? h('p', { class: 'mute' }, 'Le nuove versioni si installano con un nuovo file di installazione, che ti consegna chi ti assiste. I tuoi dati restano dove sono.')
       : u.disponibile ? [h('p', {}, h('b', {}, `È disponibile la versione ${u.disponibile.versione}`), u.disponibile.note ? h('div', { class: 'mute' }, u.disponibile.note) : null),
         button('Aggiorna ora', installUpdate, 'primary')]
         : [h('p', { class: 'mute' }, u.controllato ? `Hai l’ultima versione. Controllato il ${dateIt(u.controllato)}.` : 'Premi per controllare se c’è una versione nuova.'),
           button('Cerca aggiornamenti', guard(async () => { await api('/api/update/check', {}); await render(); }))],
-    h('p', { class: 'mute' }, 'Prima di aggiornare viene fatto un backup. Prodotti, vendite e foto restano su questo computer e non vengono inviati a nessuno.')));
+    u.attivo ? h('p', { class: 'mute' }, 'Prima di aggiornare viene fatto un backup. Prodotti, vendite e foto restano su questo computer e non vengono inviati a nessuno.') : null));
 }
 
 function installUpdate() {
-  confirmBox('Aggiornare il gestionale?', 'Ci vuole meno di un minuto. Non chiudere la finestra nera. Il carrello in cassa resta com’è.', async () => {
+  confirmBox('Aggiornare il gestionale?', 'Ci vuole meno di un minuto. Non chiudere il programma. Il carrello in cassa resta com’è.', async () => {
     const { versione } = await api('/api/update/install', {});
     toast('Aggiornamento in corso…');
     // Aspetta che il programma riparta, con la nuova versione o, se non parte, con la precedente.
@@ -387,7 +393,7 @@ function installUpdate() {
       try { now = await api('/api/update'); } catch { continue; }
       if (now.versione === versione || now.fallita === versione) return location.reload();
     }
-    throw new Error('Il gestionale non risponde: chiudi la finestra nera e riaprila con "Avvia".');
+    throw new Error('Il gestionale non risponde: chiudilo e riaprilo.');
   }, 'Aggiorna ora');
 }
 

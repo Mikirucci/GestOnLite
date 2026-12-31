@@ -5,6 +5,7 @@ function newId() { return Date.now().toString(36) + Math.random().toString(36).s
 let cart = load('cart', emptyCart());
 let parked = load('parked', []);
 let posCategory = 0;
+let pendingItem = null; // articolo scansionato dalla panoramica
 const saveCart = () => { localStorage.setItem('cart', JSON.stringify(cart)); localStorage.setItem('parked', JSON.stringify(parked)); };
 
 function lineTotals(line) {
@@ -33,6 +34,8 @@ pages.cassa = (view) => {
     if (item.unit !== 'servizio' && line.qty > item.stock) toast(`Attenzione: in magazzino risultano ${num(item.stock)} ${item.unit} di ${item.name}`, true);
     drawCart();
     side.scrollTop = 0;
+    // La riga appena aggiunta o aumentata deve restare in vista.
+    side.querySelectorAll('.line')[cart.items.indexOf(line)]?.scrollIntoView({ block: 'nearest' });
   };
 
   // Codice mai visto: si può creare il prodotto senza perdere il carrello.
@@ -87,12 +90,12 @@ pages.cassa = (view) => {
         h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('b', { style: 'flex:1' }, l.name), h('b', {}, money(lineTotals(l).net))),
         h('div', { class: 'mute' }, [l.label, `${money(l.price)} cad.`].filter(Boolean).join(' · ')),
         h('div', { class: 'controls' },
-          button('−', () => setQty(l.qty - 1)),
+          h('div', { class: 'stepper' }, button('−', () => setQty(l.qty - 1)),
           input(num(l.qty), { inputMode: 'decimal', title: 'Quantità', onchange: (e) => {
             const q = parseNum(e.target.value);
             if (q > 0) setQty(q); else { toast('Quantità non valida', true); drawCart(); }
           } }),
-          button('+', () => setQty(l.qty + 1)),
+          button('+', () => setQty(l.qty + 1))),
           h('span', { class: 'mute', style: 'margin-left:auto' }, 'Sconto %'),
           input(l.pct, { inputMode: 'decimal', title: 'Sconto sulla riga', onchange: (e) => {
             const p = parseNum(e.target.value);
@@ -114,7 +117,8 @@ pages.cassa = (view) => {
     const methods = [['contanti', 'Contanti'], ['carta', 'Carta'], ['misto', 'Misto'], ['altro', 'Altro']];
     const has = cart.items.length > 0;
     // replaceChildren non accetta elenchi annidati né "null": si appiattisce prima.
-    side.replaceChildren(...[
+    const scrolled = side.querySelector('.cart-lines')?.scrollTop || 0;
+    const head = [
       h('div', { class: 'row' }, h('h2', { style: 'margin:0;flex:1' }, 'Carrello'),
         has ? button('In attesa', () => {
           parked.push({ ...cart, at: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) });
@@ -126,9 +130,9 @@ pages.cassa = (view) => {
           if (cart.items.length) return toast('Prima chiudi o metti in attesa il carrello attuale', true);
           cart = p; parked = parked.filter((x) => x !== p); drawCart();
         }, 'small'))) : null,
-      has ? cart.items.map(cartLine) : empty('cassa', 'Scansiona un codice o tocca un prodotto.'),
-      has ? [
-        h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:nowrap' }, h('span', { class: 'mute', style: 'flex:1' }, 'Sconto sul totale'),
+    ];
+    const foot = has ? [
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('span', { class: 'mute', style: 'flex:1' }, 'Sconto sul totale'),
           input(cart.discount, { style: 'width:80px', inputMode: 'decimal', onchange: (e) => { cart.discount = e.target.value; drawCart(); } }),
           select([['%', '%'], ['€', '€']], cart.discountType, { onchange: (e) => { cart.discountType = e.target.value; drawCart(); } })),
         t.discount ? h('div', { class: 'mute r' }, `Subtotale ${money(t.subtotal)} · sconto − ${money(t.discount)}`) : null,
@@ -138,12 +142,18 @@ pages.cassa = (view) => {
           input(cart.given, { inputMode: 'decimal', oninput: (e) => { cart.given = e.target.value; saveCart(); updateChange(); } })), change] : null,
         cart.method === 'misto' ? field('Parte in contanti (il resto va su carta)',
           input(cart.cash, { inputMode: 'decimal', oninput: (e) => { cart.cash = e.target.value; saveCart(); } })) : null,
-        S.customers.length ? h('div', { style: 'margin-top:10px' }, field('Cliente (facoltativo)', select([['', 'Nessuno'], ...S.customers.map((c) => [c.id, c.name])], cart.customer_id,
+        S.customers.length ? h('div', { class: 'customer' }, field('Cliente (facoltativo)', select([['', 'Nessuno'], ...S.customers.map((c) => [c.id, c.name])], cart.customer_id,
           { onchange: (e) => { cart.customer_id = e.target.value; saveCart(); } }))) : null,
-        h('button', { type: 'button', class: 'primary big', style: 'margin-top:14px', disabled: !cart.method, onclick: guard(complete) },
+        h('button', { type: 'button', class: 'primary big', disabled: !cart.method, onclick: guard(complete) },
           cart.method ? 'Pagamento completato' : 'Scegli come paga'),
-      ] : null,
-    ].flat(2).filter(Boolean));
+    ] : [];
+    const clean = (list) => list.flat(2).filter(Boolean);
+    side.replaceChildren(...clean([
+      h('div', { class: 'cart-head' }, clean(head)),
+      h('div', { class: 'cart-lines' }, has ? cart.items.map(cartLine) : empty('cassa', 'Scansiona un codice o tocca un prodotto.')),
+      has ? h('div', { class: 'cart-foot' }, clean(foot)) : null,
+    ]));
+    side.querySelector('.cart-lines').scrollTop = scrolled;
   }
 
   let sending = false;
@@ -175,6 +185,7 @@ pages.cassa = (view) => {
     h('div', {}, header('Cassa', 'Scansiona gli articoli, scegli come paga il cliente e conferma.'), picker.el, catalog), side));
   drawCatalog();
   drawCart();
+  if (pendingItem) { const item = pendingItem; pendingItem = null; addToCart(item); }
   picker.box.focus();
   return picker.box;
 };

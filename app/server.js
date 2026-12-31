@@ -12,7 +12,8 @@ if (major < 22 || (major === 22 && minor < 13)) {
   process.exit(1);
 }
 
-const BASE = path.join(__dirname, '..');
+// L'app installata tiene dati e aggiornamenti fuori dalla cartella del programma.
+const BASE = process.env.GESTIONALE_BASE || path.join(__dirname, '..');
 const VERSIONS = path.join(BASE, 'versioni');
 const POINTER = path.join(VERSIONS, 'attuale.json');
 const RESTART = 75;
@@ -53,6 +54,7 @@ function start() {
   const timer = trial && setTimeout(() => { if (!ready) child.kill(); }, Number(process.env.ATTESA_AVVIO) || 60000);
   child.on('message', (m) => {
     if (m !== 'pronto') return;
+    process.send?.(m); // avvisa la finestra dell'app
     ready = true;
     clearTimeout(timer);
     if (trial) writePointer({ ...pointer, confermata: true });
@@ -73,4 +75,10 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     else process.exit(0);
   });
 }
+// L'app chiusa chiede di fermarsi così: il programma fa il backup e chiude il database.
+process.on('disconnect', () => {
+  stopping = true;
+  if (child?.connected) child.disconnect();
+  else process.exit(0);
+});
 start();

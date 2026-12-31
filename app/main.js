@@ -76,6 +76,21 @@ route('GET', '/api/expenses', () => store.all('SELECT * FROM expenses ORDER BY d
 route('POST', '/api/expenses', ({ body }) => store.saveExpense(body));
 route('DELETE', '/api/expenses/(\\d+)', ({ params }) => store.tx(() => { store.run('DELETE FROM expenses WHERE id=?', Number(params[0])); }));
 
+route('GET', '/api/workshops', () => store.workshops());
+route('POST', '/api/workshops', ({ body }) => store.saveWorkshop(body));
+route('POST', '/api/workshops/(\\d+)/cancel', ({ params, body }) => store.cancelWorkshop(params[0], body.cancelled));
+route('DELETE', '/api/workshops/(\\d+)', ({ params }) => store.deleteWorkshop(params[0]));
+route('POST', '/api/bookings', ({ body }) => store.saveBooking(body));
+route('POST', '/api/bookings/(\\d+)/cancel', ({ params, body }) => store.cancelBooking(params[0], body.cancelled));
+route('POST', '/api/bookings/(\\d+)/pay', ({ params, body }) => store.payBooking(params[0], body));
+route('DELETE', '/api/bookings/(\\d+)', ({ params }) => store.deleteBooking(params[0]));
+route('GET', '/api/calendar', ({ query }) => store.calendar(query.get('from'), query.get('to')));
+route('GET', '/api/arrivals', () => store.arrivals());
+route('POST', '/api/events', ({ body }) => store.saveEvent(body));
+route('POST', '/api/events/(\\d+)/done', ({ params, body }) => store.eventDone(params[0], body.done));
+route('DELETE', '/api/events/(\\d+)', ({ params }) => store.deleteEvent(params[0]));
+route('GET', '/api/overview', () => store.overview());
+
 route('GET', '/api/stats', ({ query }) => store.stats(query.get('from'), query.get('to')));
 route('GET', '/api/closure', ({ query }) => store.closure(query.get('day')));
 route('POST', '/api/closure', ({ body }) => store.saveClosure(body));
@@ -120,7 +135,7 @@ function send(res, status, data, headers = {}) {
   res.writeHead(status, {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:",
     ...headers,
   });
   res.end(data);

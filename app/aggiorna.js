@@ -64,7 +64,7 @@ async function install() {
   if (installing) store.fail('Aggiornamento già in corso');
   if (data.versione <= VERSION) store.fail('Hai già l’ultima versione');
   if (data.versione === pointer()?.fallita) store.fail('Questa versione non è partita su questo computer: serve una versione corretta');
-  if (!process.send) store.fail('Chiudi la finestra nera e riavvia con "Avvia" prima di aggiornare');
+  if (!process.send) store.fail('Chiudi il gestionale e riaprilo prima di aggiornare');
   const target = path.join(VERSIONS, String(data.versione));
   const temp = target + '.scarico';
   fs.rmSync(temp, { recursive: true, force: true });

@@ -69,7 +69,7 @@ function assertData() {
   let now;
   try { now = fs.statSync(DB_FILE).ino; } catch { now = null; }
   if (now !== inode) {
-    fail('La cartella dei dati è stata spostata o sostituita mentre il gestionale era aperto. Chiudi la finestra nera e riavvialo.');
+    fail('La cartella dei dati è stata spostata o sostituita mentre il gestionale era aperto. Chiudi il gestionale e riaprilo.');
   }
 }
 
@@ -83,7 +83,7 @@ function open() {
   inode = fs.statSync(DB_FILE).ino;
   if (version === 0) tx(() => { db.exec(SCHEMA); db.exec('PRAGMA user_version=1'); });
   // Prima di cambiare un database già in uso se ne salva una copia.
-  if (version > 0 && version < 4) backup('prima-aggiornamento');
+  if (version > 0 && version < 5) backup('prima-aggiornamento');
   if (version < 2) {
     tx(() => {
       db.exec('ALTER TABLE products ADD COLUMN image TEXT; ALTER TABLE variants ADD COLUMN image TEXT; PRAGMA user_version=2');
@@ -103,6 +103,25 @@ function open() {
         ALTER TABLE products ADD COLUMN updated_at TEXT; ALTER TABLE variants ADD COLUMN created_at TEXT; ALTER TABLE variants ADD COLUMN updated_at TEXT;
         UPDATE variants SET created_at = (SELECT MIN(ts) FROM movements m WHERE m.variant_id=variants.id AND m.type='iniziale');
         PRAGMA user_version=4`);
+    });
+  }
+  if (version < 5) {
+    // Solo aggiunte: se si torna alla versione precedente, quella continua a funzionare con questo database.
+    tx(() => {
+      db.exec(`CREATE TABLE workshops(id INTEGER PRIMARY KEY, title TEXT NOT NULL, image TEXT, description TEXT, dates TEXT NOT NULL,
+          place TEXT, teacher TEXT, capacity INTEGER, price INTEGER NOT NULL DEFAULT 0, vat INTEGER NOT NULL DEFAULT 22,
+          product_id INTEGER NOT NULL REFERENCES products(id), created_at TEXT NOT NULL, updated_at TEXT, cancelled_at TEXT);
+        CREATE TABLE bookings(id INTEGER PRIMARY KEY, workshop_id INTEGER NOT NULL REFERENCES workshops(id), first_name TEXT NOT NULL, last_name TEXT,
+          phone TEXT, email TEXT, contact TEXT, note TEXT, price INTEGER, created_at TEXT NOT NULL, cancelled_at TEXT);
+        CREATE TABLE booking_payments(sale_id INTEGER PRIMARY KEY REFERENCES sales(id), booking_id INTEGER NOT NULL REFERENCES bookings(id));
+        CREATE TABLE events(id INTEGER PRIMARY KEY, type TEXT NOT NULL, day TEXT NOT NULL, time TEXT, title TEXT NOT NULL, note TEXT,
+          supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, purchase_id INTEGER REFERENCES purchases(id),
+          created_at TEXT NOT NULL, done_at TEXT);
+        ALTER TABLE expenses ADD COLUMN workshop_id INTEGER REFERENCES workshops(id);
+        CREATE INDEX i_bookings ON bookings(workshop_id);
+        CREATE INDEX i_payments ON booking_payments(booking_id);
+        CREATE INDEX i_events ON events(day);
+        PRAGMA user_version=5`);
     });
   }
 }
@@ -352,7 +371,7 @@ const saveProduct = (body) => tx(() => saveProductInTx(body));
 
 function products({ archived = false } = {}) {
   const rows = all(`SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id
-                    WHERE p.archived=? ORDER BY p.name COLLATE NOCASE`, archived ? 1 : 0);
+                    WHERE p.archived=? AND p.id NOT IN (SELECT product_id FROM workshops) ORDER BY p.name COLLATE NOCASE`, archived ? 1 : 0);
   const byProduct = new Map(rows.map((p) => [p.id, Object.assign(p, { variants: [] })]));
   for (const v of all('SELECT * FROM variants WHERE archived=0 ORDER BY id')) byProduct.get(v.product_id)?.variants.push(v);
   return rows;
@@ -361,11 +380,12 @@ function products({ archived = false } = {}) {
 const setArchived = (id, value) => tx(() => { run('UPDATE products SET archived=? WHERE id=?', value ? 1 : 0, Number(id)); });
 
 // ---------- vendite ----------
-function createSale(body) {
+const createSale = (body) => tx(() => createSaleInTx(body));
+function createSaleInTx(body) {
   const lines = body.items || [];
   if (!lines.length) fail('Il carrello è vuoto');
   const requestId = text(body.request_id, 64) || null;
-  return tx(() => {
+  {
     // Un doppio clic o un invio ripetuto non deve registrare due vendite.
     const done = requestId && get('SELECT id FROM sales WHERE request_id=?', requestId);
     if (done) return saleDetail(done.id);
@@ -412,7 +432,7 @@ function createSale(body) {
       if (i.v.unit !== 'servizio') move(i.v.id, 'vendita', -i.qty, i.v.cost, null, saleId);
     }
     return saleDetail(saleId);
-  });
+  }
 }
 
 function saleDetail(id) {
@@ -479,6 +499,8 @@ function createPurchase(body) {
       run('UPDATE products SET cost=? WHERE id=?', i.cost, i.v.product_id); // ultimo costo d'acquisto
       move(i.v.id, 'carico', i.qty, i.cost, null, id);
     }
+    // Se era merce attesa, sul calendario diventa arrivata.
+    if (body.event_id) run('UPDATE events SET done_at=?, purchase_id=? WHERE id=? AND purchase_id IS NULL', now(), id, Number(body.event_id));
     return { id };
   });
 }
@@ -606,8 +628,9 @@ function saveExpense(body) {
   const amount = money(body.amount);
   if (!amount) fail('Scrivi l’importo');
   return tx(() => {
-    run('INSERT INTO expenses(day, category, description, amount) VALUES(?,?,?,?)',
-      body.day, text(body.category, 60), text(body.description), amount);
+    if (body.workshop_id) workshopById(body.workshop_id);
+    run('INSERT INTO expenses(day, category, description, amount, workshop_id) VALUES(?,?,?,?,?)',
+      body.day, text(body.category, 60), text(body.description), amount, idOrNull(body.workshop_id));
   });
 }
 
@@ -690,7 +713,7 @@ function stats(from, to) {
     payments: { contanti: head.cash, carta: head.card, altro: head.other },
     trend,
     topProducts: grouped('p.name', 15),
-    categories: grouped("COALESCE(c.name,'Senza categoria')", 30),
+    categories: grouped("CASE WHEN p.id IN (SELECT product_id FROM workshops) THEN 'Workshop' ELSE COALESCE(c.name,'Senza categoria') END", 30),
     sizes: grouped("CASE WHEN v.size='' THEN NULL ELSE v.size END", 30).filter((r) => r.label),
     unsold: all(`SELECT p.name, ROUND(SUM(v.stock),3) AS stock FROM products p JOIN variants v ON v.product_id=p.id
       WHERE p.archived=0 AND v.archived=0 AND p.unit<>'servizio' AND p.id NOT IN (
@@ -703,6 +726,201 @@ function stats(from, to) {
   };
 }
 
+// ---------- workshop ----------
+// Gli incassi sono vendite normali e i costi sono spese normali, collegati al workshop: così cassa, chiusura
+// e statistiche li contano una volta sola. Ogni workshop ha un prodotto nascosto (archiviato) su cui si registrano le vendite.
+const isTime = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t || '');
+const workshopById = (id) => get('SELECT * FROM workshops WHERE id=?', Number(id)) || fail('Workshop non trovato');
+const bookingById = (id) => get('SELECT * FROM bookings WHERE id=?', Number(id)) || fail('Prenotazione non trovata');
+
+function workshops() {
+  const list = all('SELECT * FROM workshops ORDER BY id').map((w) => ({ ...w, dates: JSON.parse(w.dates), bookings: [], costs: [] }));
+  const byId = new Map(list.map((w) => [w.id, w]));
+  const bookings = new Map();
+  for (const b of all('SELECT * FROM bookings ORDER BY id')) {
+    const w = byId.get(b.workshop_id);
+    const row = { ...b, due: b.cancelled_at ? 0 : b.price ?? w.price, paid: 0, payments: [] };
+    bookings.set(b.id, row);
+    w.bookings.push(row);
+  }
+  for (const p of all(`SELECT bp.booking_id, s.id, s.ts, s.total, s.method, s.cancelled_at,
+      (SELECT COALESCE(SUM(total),0) FROM returns WHERE sale_id=s.id) AS returned
+      FROM booking_payments bp JOIN sales s ON s.id=bp.sale_id ORDER BY s.id`)) {
+    const b = bookings.get(p.booking_id);
+    b.payments.push(p);
+    if (!p.cancelled_at) b.paid += p.total - p.returned;
+  }
+  for (const c of all('SELECT * FROM expenses WHERE workshop_id IS NOT NULL ORDER BY day, id')) byId.get(c.workshop_id)?.costs.push(c);
+  return list;
+}
+
+function saveWorkshop(body) {
+  const title = text(body.title, 200);
+  if (!title) fail('Scrivi il nome del workshop');
+  const dates = (body.dates || []).filter((d) => d.day || d.from || d.to).map((d) => {
+    if (!isDay(d.day)) fail('Scegli il giorno del workshop');
+    if ((d.from && !isTime(d.from)) || (d.to && !isTime(d.to))) fail('Orario non valido');
+    if (d.from && d.to && d.to <= d.from) fail('L’orario di fine deve essere dopo quello di inizio');
+    return { day: d.day, from: d.from || '', to: d.to || '' };
+  }).sort((a, b) => (a.day + a.from).localeCompare(b.day + b.from));
+  if (!dates.length) fail('Scegli il giorno del workshop');
+  const capacity = body.capacity ? Math.round(Number(body.capacity)) : null;
+  if (capacity !== null && !(capacity > 0)) fail('Numero di posti non valido');
+  const vat = Number(body.vat ?? 22);
+  if (!(vat >= 0 && vat <= 100)) fail('IVA non valida');
+  const price = money(body.price, 'Prezzo');
+  const values = [title, imageName(body.image), text(body.description, 5000), JSON.stringify(dates), text(body.place, 200), text(body.teacher, 200), capacity, price, vat];
+  return tx(() => {
+    if (body.id) {
+      const w = workshopById(body.id);
+      run('UPDATE workshops SET title=?, image=?, description=?, dates=?, place=?, teacher=?, capacity=?, price=?, vat=?, updated_at=? WHERE id=?', ...values, now(), w.id);
+      run('UPDATE products SET name=?, price=?, vat=?, image=? WHERE id=?', title, price, vat, values[1], w.product_id);
+      return { id: w.id };
+    }
+    const product = Number(run(`INSERT INTO products(name, unit, price, cost, vat, image, archived, created_at) VALUES(?,'servizio',?,0,?,?,1,?)`,
+      title, price, vat, values[1], now()).lastInsertRowid);
+    run('INSERT INTO variants(product_id, archived, created_at) VALUES(?,1,?)', product, now());
+    return { id: Number(run(`INSERT INTO workshops(title, image, description, dates, place, teacher, capacity, price, vat, product_id, created_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`, ...values, product, now()).lastInsertRowid) };
+  });
+}
+
+const cancelWorkshop = (id, value) => tx(() => { run('UPDATE workshops SET cancelled_at=? WHERE id=?', value ? now() : null, workshopById(id).id); });
+
+function deleteWorkshop(id) {
+  return tx(() => {
+    const w = workshopById(id);
+    if (get('SELECT 1 FROM booking_payments bp JOIN bookings b ON b.id=bp.booking_id WHERE b.workshop_id=?', w.id)
+      || get('SELECT 1 FROM expenses WHERE workshop_id=?', w.id)) fail('Ha incassi o costi registrati: puoi annullarlo, ma non eliminarlo');
+    run('DELETE FROM bookings WHERE workshop_id=?', w.id);
+    run('DELETE FROM workshops WHERE id=?', w.id);
+    run('DELETE FROM variants WHERE product_id=?', w.product_id);
+    run('DELETE FROM products WHERE id=?', w.product_id);
+  });
+}
+
+function saveBooking(body) {
+  const first = text(body.first_name, 100);
+  if (!first) fail('Scrivi il nome');
+  const price = body.price === null || body.price === undefined || body.price === '' ? null : money(body.price, 'Prezzo');
+  const values = [first, text(body.last_name, 100), text(body.phone, 60), text(body.email, 200), text(body.contact, 300), text(body.note, 1000), price];
+  return tx(() => {
+    if (body.id) {
+      run('UPDATE bookings SET first_name=?, last_name=?, phone=?, email=?, contact=?, note=?, price=? WHERE id=?', ...values, bookingById(body.id).id);
+      return { id: Number(body.id) };
+    }
+    const w = workshopById(body.workshop_id);
+    if (w.cancelled_at) fail('Questo workshop è annullato');
+    return { id: Number(run(`INSERT INTO bookings(first_name, last_name, phone, email, contact, note, price, workshop_id, created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`, ...values, w.id, now()).lastInsertRowid) };
+  });
+}
+
+const cancelBooking = (id, value) => tx(() => { run('UPDATE bookings SET cancelled_at=? WHERE id=?', value ? now() : null, bookingById(id).id); });
+const deleteBooking = (id) => tx(() => {
+  if (get('SELECT 1 FROM booking_payments WHERE booking_id=?', Number(id))) fail('Ha dei pagamenti registrati: puoi annullare la prenotazione, ma non eliminarla');
+  run('DELETE FROM bookings WHERE id=?', Number(id));
+});
+
+function payBooking(id, body) {
+  const amount = money(body.amount);
+  if (!amount) fail('Scrivi l’importo');
+  const requestId = text(body.request_id, 64) || null;
+  return tx(() => {
+    const done = requestId && get('SELECT id FROM sales WHERE request_id=?', requestId);
+    if (done) return saleDetail(done.id);
+    const b = bookingById(id);
+    if (b.cancelled_at) fail('Questa prenotazione è annullata');
+    const w = workshopById(b.workshop_id);
+    const paid = get(`SELECT COALESCE(SUM(s.total - (SELECT COALESCE(SUM(total),0) FROM returns WHERE sale_id=s.id)),0) AS t
+      FROM booking_payments bp JOIN sales s ON s.id=bp.sale_id WHERE bp.booking_id=? AND s.cancelled_at IS NULL`, b.id).t;
+    if (amount > (b.price ?? w.price) - paid) fail('L’importo supera quanto manca da pagare');
+    const variant = get('SELECT id FROM variants WHERE product_id=?', w.product_id);
+    const person = [b.first_name, b.last_name].filter(Boolean).join(' ');
+    const sale = createSaleInTx({ request_id: requestId, method: body.method, note: `Workshop: ${person}`,
+      items: [{ variant_id: variant.id, qty: 1, unit_price: amount }] });
+    run('UPDATE sale_items SET detail=? WHERE sale_id=?', person, sale.id);
+    run('INSERT INTO booking_payments(sale_id, booking_id) VALUES(?,?)', sale.id, b.id);
+    return saleDetail(sale.id);
+  });
+}
+
+// ---------- calendario ----------
+function saveEvent(body) {
+  const type = ['merce', 'impegno'].includes(body.type) ? body.type : fail('Scegli il tipo');
+  if (!isDay(body.day)) fail('Scegli il giorno');
+  if (body.time && !isTime(body.time)) fail('Orario non valido');
+  const supplier = type === 'merce' ? idOrNull(body.supplier_id) : null;
+  const title = text(body.title, 200) || (type === 'merce' ? 'Merce in arrivo' : fail('Scrivi di cosa si tratta'));
+  const values = [type, body.day, body.time || '', title, text(body.note, 1000), supplier];
+  return tx(() => {
+    if (body.id) { run('UPDATE events SET type=?, day=?, time=?, title=?, note=?, supplier_id=? WHERE id=?', ...values, Number(body.id)); return { id: Number(body.id) }; }
+    return { id: Number(run('INSERT INTO events(type, day, time, title, note, supplier_id, created_at) VALUES(?,?,?,?,?,?,?)', ...values, now()).lastInsertRowid) };
+  });
+}
+const eventDone = (id, value) => tx(() => { run('UPDATE events SET done_at=? WHERE id=? AND purchase_id IS NULL', value ? now() : null, Number(id)); });
+const deleteEvent = (id) => tx(() => { run('DELETE FROM events WHERE id=?', Number(id)); });
+const arrivals = () => all(`SELECT e.*, s.name AS supplier FROM events e LEFT JOIN suppliers s ON s.id=e.supplier_id
+  WHERE e.type='merce' AND e.done_at IS NULL ORDER BY e.day, e.time`);
+
+// Tutto quello che ha una data: workshop, merce attesa e arrivata, impegni.
+function calendar(from, to) {
+  if (!isDay(from) || !isDay(to)) fail('Periodo non valido');
+  const out = [];
+  for (const w of workshops()) {
+    if (w.cancelled_at) continue;
+    const active = w.bookings.filter((b) => !b.cancelled_at).length;
+    w.dates.forEach((d, n) => {
+      if (d.day < from || d.day > to) return;
+      out.push({ kind: 'workshop', id: w.id, day: d.day, time: d.from, end: d.to, title: w.title, image: w.image,
+        detail: [w.dates.length > 1 ? `incontro ${n + 1} di ${w.dates.length}` : '', w.capacity ? `${active} di ${w.capacity} posti` : `${active} iscritti`, w.place].filter(Boolean).join(' · ') });
+    });
+  }
+  // La merce attesa già caricata compare una volta sola, come carico.
+  for (const e of all(`SELECT e.*, s.name AS supplier FROM events e LEFT JOIN suppliers s ON s.id=e.supplier_id
+      WHERE e.purchase_id IS NULL AND e.day BETWEEN ? AND ?`, from, to)) {
+    out.push({ kind: e.type, id: e.id, day: e.day, time: e.time || '', title: e.title, detail: [e.supplier, e.note].filter(Boolean).join(' · '), done: Boolean(e.done_at), event: e });
+  }
+  for (const p of all(`SELECT p.*, s.name AS supplier, (SELECT COUNT(*) FROM purchase_items WHERE purchase_id=p.id) AS n
+      FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE substr(p.ts,1,10) BETWEEN ? AND ?`, from, to)) {
+    out.push({ kind: 'carico', id: p.id, day: p.ts.slice(0, 10), time: p.ts.slice(11, 16), title: p.supplier ? `Arrivata merce da ${p.supplier}` : 'Merce arrivata',
+      detail: [`${p.n} ${p.n === 1 ? 'articolo' : 'articoli'}`, p.doc].filter(Boolean).join(' · '), total: p.total, done: true });
+  }
+  return out.sort((a, b) => (a.day + (a.time || '')).localeCompare(b.day + (b.time || '')));
+}
+
+// ---------- panoramica ----------
+const dayPlus = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+function overview() {
+  const t = now().slice(0, 10);
+  const start = t.slice(0, 8) + '01';
+  const income = (from, to) => {
+    const s = get('SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM sales WHERE cancelled_at IS NULL AND substr(ts,1,10) BETWEEN ? AND ?', from, to);
+    return { count: s.n, total: s.total - get('SELECT COALESCE(SUM(total),0) AS t FROM returns WHERE substr(ts,1,10) BETWEEN ? AND ?', from, to).t };
+  };
+  // Confronto con gli stessi giorni del mese scorso.
+  const lastEnd = dayPlus(start, -1);
+  const lastStart = lastEnd.slice(0, 8) + '01';
+  const same = lastStart.slice(0, 8) + t.slice(8);
+  const month = stats(start, t);
+  const from = dayPlus(t, -13);
+  const totals = new Map(stats(from, t).trend.map((r) => [r.k, r.total]));
+  const list = workshops().filter((w) => !w.cancelled_at);
+  return {
+    day: t, today: income(t, t), yesterday: income(dayPlus(t, -1), dayPlus(t, -1)),
+    month: { total: month.revenue, count: month.count, profit: month.profit },
+    lastMonth: income(lastStart, same > lastEnd ? lastEnd : same),
+    trend: Array.from({ length: 14 }, (_, n) => dayPlus(from, n)).map((k) => ({ k, total: totals.get(k) || 0 })),
+    agenda: calendar(t, dayPlus(t, 30)).filter((e) => !e.done),
+    late: arrivals().filter((e) => e.day < t),
+    workshops: list.filter((w) => w.dates.at(-1).day >= t).sort((a, b) => a.dates[0].day.localeCompare(b.dates[0].day)).slice(0, 4),
+    toCollect: list.reduce((s, w) => s + w.bookings.reduce((x, b) => x + Math.max(0, b.due - b.paid), 0), 0),
+    sales: all(`SELECT s.id, s.ts, s.total, s.method, s.cancelled_at,
+      (SELECT group_concat(name || CASE WHEN detail<>'' THEN ' (' || detail || ')' ELSE '' END, ', ') FROM sale_items WHERE sale_id=s.id) AS summary
+      FROM sales s ORDER BY s.id DESC LIMIT 6`),
+  };
+}
+
 open();
 
 module.exports = {
@@ -710,6 +928,8 @@ module.exports = {
   settings, backup, listBackups, restore, saveSimple, saveProduct, saveProductInTx, products, setArchived,
   createSale, saleDetail, returnSale, cancelSale, createPurchase, createLoss,
   inventories, saveInventory, applyInventory, deleteInventory, boughtFrom, itemStats, productStats,
+  workshops, saveWorkshop, cancelWorkshop, deleteWorkshop, saveBooking, cancelBooking, deleteBooking, payBooking,
+  saveEvent, eventDone, deleteEvent, arrivals, calendar, overview,
   saveExpense, closure, saveClosure, stats,
   isDirty: () => dirty,
   close: () => db.close(),

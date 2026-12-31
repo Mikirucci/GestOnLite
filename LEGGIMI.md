@@ -53,6 +53,18 @@ quando premi "Applica le differenze".
 Toccando un inventario salvato si apre la sua pagina con valore di acquisto e di vendita, riepiloghi per categoria,
 marca, fornitore, taglia e colore, vendite e riordini, ed esportazione per Excel o PDF.
 
+## Panoramica, calendario e workshop
+
+**Panoramica** è la prima schermata: incassi, impegni, ultime vendite, workshop e articoli da riordinare. Una scansione fatta
+da lì apre la cassa con l'articolo già nel carrello.
+
+**Workshop**: crea il corso con foto, date, posti e prezzo, poi aggiungi gli iscritti. "Registra pagamento" (anche solo un acconto)
+crea una vendita: finisce da sola in Vendite, Chiusura cassa e Statistiche, quindi **non va battuta anche in Cassa**. I rimborsi si fanno
+dalla scheda dell'iscritto con "Apri o rimborsa". I costi aggiunti nel workshop compaiono anche in Spese.
+
+**Calendario**: i workshop e i carichi di merce compaiono da soli. La merce che aspetti si scrive con "Merce in arrivo" (in Acquisti o nel
+calendario); quando arriva premi "È arrivata" e carichi le quantità.
+
 ## Date e riordini
 
 Ogni prodotto ha la data di inserimento e ogni taglia o colore la sua. "Volte riordinato" conta i carichi

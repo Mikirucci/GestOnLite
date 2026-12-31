@@ -2,3 +2,6 @@ dati/
 runtime/
 versioni/
 pubblicazione/
+node_modules/
+dist/
+mac/

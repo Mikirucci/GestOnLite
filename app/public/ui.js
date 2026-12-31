@@ -1,6 +1,6 @@
 'use strict';
 // Funzioni comuni. I dati entrano sempre nella pagina come testo, mai come HTML.
-const APP_VERSION = 7; // uguale a VERSION in server.js
+const APP_VERSION = 8; // uguale a VERSION in server.js
 const S = { settings: {}, categories: [], suppliers: [], customers: [], products: [], lossReasons: [], boughtFrom: {} };
 const pages = {};
 
@@ -19,6 +19,9 @@ function h(tag, attrs, ...children) {
 
 // Icone disegnate a linee (griglia 24x24).
 const ICONS = {
+  panoramica: 'M4 4h7v9H4z M15 4h5v5h-5z M15 13h5v7h-5z M4 17h7v3H4z',
+  calendario: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4 M8 14h.01 M12 14h.01 M16 14h.01',
+  workshop: 'M12 4 2 9l10 5 10-5z M6 11.5V17c3 2.5 9 2.5 12 0v-5.5',
   cassa: 'M3 5h2l2.4 10.4a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 1.9-1.5L21 8H6 M10 21h.01 M18 21h.01',
   vendite: 'M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6',
   chiusura: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4 M12 15v2',
@@ -74,17 +77,20 @@ async function api(url, body, method) {
 async function reload() { Object.assign(S, await api('/api/bootstrap')); buildNav(); }
 
 const NAV = [
+  ['Attività', [['panoramica', 'Panoramica'], ['calendario', 'Calendario'], ['workshop', 'Workshop']]],
   ['Vendita', [['cassa', 'Cassa'], ['vendite', 'Vendite'], ['chiusura', 'Chiusura cassa']]],
   ['Catalogo', [['prodotti', 'Prodotti'], ['magazzino', 'Magazzino'], ['acquisti', 'Acquisti']]],
   ['Gestione', [['clienti', 'Clienti'], ['spese', 'Spese'], ['statistiche', 'Statistiche'], ['impostazioni', 'Impostazioni']]],
 ];
 function buildNav() {
   const page = location.hash.slice(1).split('/')[0];
-  const current = { inventario: 'magazzino', prodotto: 'prodotti' }[page] || (pages[page] ? page : 'cassa');
+  const current = { inventario: 'magazzino', prodotto: 'prodotti' }[page] || (pages[page] ? page : 'panoramica');
   document.getElementById('nav').replaceChildren(
-    h('div', { class: 'brand' }, S.settings.shop_name || 'Gestionale', h('div', { style: 'font-size:12px;font-weight:400;opacity:.7' }, `versione ${APP_VERSION}`)),
+    h('div', { class: 'brand' }, h('span', { class: 'mono' }, (S.settings.shop_name || 'Gestionale').trim().slice(0, 1).toUpperCase()),
+      h('div', {}, h('b', {}, S.settings.shop_name || 'Gestionale'), h('small', {}, 'Gestionale'))),
     ...NAV.map(([title, links]) => h('div', { class: 'navgroup' }, h('span', {}, title),
-      links.map(([id, label]) => h('a', { href: '#' + id, class: id === current ? 'on' : '', title: label }, icon(id), h('span', {}, label))))));
+      links.map(([id, label]) => h('a', { href: '#' + id, class: id === current ? 'on' : '', title: label }, icon(id), h('span', {}, label))))),
+    h('div', { class: 'version' }, `versione ${APP_VERSION}`));
 }
 
 let toastTimer;

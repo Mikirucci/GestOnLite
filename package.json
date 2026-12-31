@@ -1,0 +1,50 @@
+{
+  "name": "gestionale-rucci",
+  "version": "8.0.1",
+  "description": "Gestionale negozio Rucci",
+  "main": "shell/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "author": "Michele Rucci",
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Gestionale Rucci",
+  "private": true,
+  "build": {
+    "appId": "it.rucci1890.gestionale",
+    "productName": "Gestionale Rucci",
+    "asar": false,
+    "electronVersion": "45.8.3",
+    "files": [
+      "shell/**",
+      "app/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Installa-Gestionale-Rucci-${version}.exe"
+    }
+  }
+}
