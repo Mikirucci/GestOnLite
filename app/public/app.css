@@ -304,3 +304,4 @@ input.count { width:90px; text-align:center; }
   .report .scroll { overflow:visible; }
   @page { margin:4mm; }
 }
+.filters .double { grid-column:span 2; }

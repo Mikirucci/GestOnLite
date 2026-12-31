@@ -83,7 +83,7 @@ function open() {
   inode = fs.statSync(DB_FILE).ino;
   if (version === 0) tx(() => { db.exec(SCHEMA); db.exec('PRAGMA user_version=1'); });
   // Prima di cambiare un database già in uso se ne salva una copia.
-  if (version > 0 && version < 5) backup('prima-aggiornamento');
+  if (version > 0 && version < 6) backup('prima-aggiornamento');
   if (version < 2) {
     tx(() => {
       db.exec('ALTER TABLE products ADD COLUMN image TEXT; ALTER TABLE variants ADD COLUMN image TEXT; PRAGMA user_version=2');
@@ -122,6 +122,14 @@ function open() {
         CREATE INDEX i_payments ON booking_payments(booking_id);
         CREATE INDEX i_events ON events(day);
         PRAGMA user_version=5`);
+    });
+  }
+  // Gli iscritti ai workshop diventano anche clienti, compresi quelli già inseriti.
+  if (version < 6) {
+    tx(() => {
+      db.exec('ALTER TABLE bookings ADD COLUMN customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL');
+      for (const b of db.prepare('SELECT * FROM bookings ORDER BY id').all()) linkCustomer(b);
+      db.exec('PRAGMA user_version=6');
     });
   }
 }
@@ -799,6 +807,31 @@ function deleteWorkshop(id) {
   });
 }
 
+// Stessa persona: stesso nome e, se due omonimi hanno telefoni diversi, stessa email.
+const plainName = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const plainPhone = (s) => String(s || '').replace(/\D/g, '').replace(/^(00)?39(?=\d{9,10}$)/, '');
+const plainEmail = (s) => String(s || '').trim().toLowerCase();
+
+function findCustomer(name, phone, email) {
+  const same = all('SELECT * FROM customers ORDER BY id').filter((c) => plainName(c.name) === plainName(name));
+  const p = plainPhone(phone);
+  const m = plainEmail(email);
+  return same.find((c) => (p && plainPhone(c.phone) === p) || (m && plainEmail(c.email) === m))
+    || same.find((c) => !(p && plainPhone(c.phone)) && !(m && plainEmail(c.email) && plainEmail(c.email) !== m))
+    || same.find((c) => !(p && plainPhone(c.phone) && plainPhone(c.phone) !== p) && !(m && plainEmail(c.email) && plainEmail(c.email) !== m));
+}
+
+// Collega l'iscrizione al suo cliente (creandolo se manca) e aggiorna i recapiti con quelli appena scritti.
+function linkCustomer(b, chosen) {
+  const name = [b.first_name, b.last_name].filter(Boolean).join(' ');
+  const found = (chosen && get('SELECT * FROM customers WHERE id=?', Number(chosen))) || findCustomer(name, b.phone, b.email);
+  let id = found?.id;
+  if (found) run('UPDATE customers SET phone=?, email=? WHERE id=?', b.phone || found.phone || '', b.email || found.email || '', id);
+  else id = Number(run("INSERT INTO customers(name, phone, email, notes) VALUES(?,?,?,'')", name, b.phone || '', b.email || '').lastInsertRowid);
+  run('UPDATE bookings SET customer_id=? WHERE id=?', id, b.id);
+  run('UPDATE sales SET customer_id=? WHERE customer_id IS NULL AND id IN (SELECT sale_id FROM booking_payments WHERE booking_id=?)', id, b.id);
+}
+
 function saveBooking(body) {
   const first = text(body.first_name, 100);
   if (!first) fail('Scrivi il nome');
@@ -806,13 +839,27 @@ function saveBooking(body) {
   const values = [first, text(body.last_name, 100), text(body.phone, 60), text(body.email, 200), text(body.contact, 300), text(body.note, 1000), price];
   return tx(() => {
     if (body.id) {
-      run('UPDATE bookings SET first_name=?, last_name=?, phone=?, email=?, contact=?, note=?, price=? WHERE id=?', ...values, bookingById(body.id).id);
-      return { id: Number(body.id) };
+      const before = bookingById(body.id);
+      run('UPDATE bookings SET first_name=?, last_name=?, phone=?, email=?, contact=?, note=?, price=? WHERE id=?', ...values, before.id);
+      const after = bookingById(before.id);
+      const name = [after.first_name, after.last_name].filter(Boolean).join(' ');
+      const renamed = plainName(name) !== plainName([before.first_name, before.last_name].filter(Boolean).join(' '));
+      // Un nome corretto si corregge anche nel cliente. Se però quel cliente ha altra storia
+      // (altre iscrizioni o acquisti), il nome nuovo è un'altra persona e la sua scheda non si tocca.
+      const used = renamed && get(`SELECT 1 WHERE EXISTS(SELECT 1 FROM bookings WHERE customer_id=? AND id<>?)
+        OR EXISTS(SELECT 1 FROM sales WHERE customer_id=? AND id NOT IN (SELECT sale_id FROM booking_payments WHERE booking_id=?))`,
+        before.customer_id, before.id, before.customer_id, before.id);
+      if (renamed && before.customer_id && !used) run('UPDATE customers SET name=? WHERE id=?', name, before.customer_id);
+      linkCustomer(after, used ? null : before.customer_id);
+      if (used) run('UPDATE sales SET customer_id=(SELECT customer_id FROM bookings WHERE id=?) WHERE id IN (SELECT sale_id FROM booking_payments WHERE booking_id=?)', after.id, after.id);
+      return { id: after.id };
     }
     const w = workshopById(body.workshop_id);
     if (w.cancelled_at) fail('Questo workshop è annullato');
-    return { id: Number(run(`INSERT INTO bookings(first_name, last_name, phone, email, contact, note, price, workshop_id, created_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`, ...values, w.id, now()).lastInsertRowid) };
+    const id = Number(run(`INSERT INTO bookings(first_name, last_name, phone, email, contact, note, price, workshop_id, created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`, ...values, w.id, now()).lastInsertRowid);
+    linkCustomer(bookingById(id), body.customer_id);
+    return { id };
   });
 }
 
@@ -837,7 +884,7 @@ function payBooking(id, body) {
     if (amount > (b.price ?? w.price) - paid) fail('L’importo supera quanto manca da pagare');
     const variant = get('SELECT id FROM variants WHERE product_id=?', w.product_id);
     const person = [b.first_name, b.last_name].filter(Boolean).join(' ');
-    const sale = createSaleInTx({ request_id: requestId, method: body.method, note: `Workshop: ${person}`,
+    const sale = createSaleInTx({ request_id: requestId, method: body.method, note: `Workshop: ${person}`, customer_id: b.customer_id,
       items: [{ variant_id: variant.id, qty: 1, unit_price: amount }] });
     run('UPDATE sale_items SET detail=? WHERE sale_id=?', person, sale.id);
     run('INSERT INTO booking_payments(sale_id, booking_id) VALUES(?,?)', sale.id, b.id);

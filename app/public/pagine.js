@@ -1,7 +1,7 @@
 'use strict';
 // Acquisti, vendite, clienti, spese, statistiche, chiusura e impostazioni.
 let currentScan = null;
-const tab = { inventario: 'riepilogo', magazzino: 'giacenze', acquisti: 'carichi', statistiche: 'panoramica', impostazioni: 'negozio' };
+const tab = { clienti: 'tutti', inventario: 'riepilogo', magazzino: 'giacenze', acquisti: 'carichi', statistiche: 'panoramica', impostazioni: 'negozio' };
 const tabBar = (page, items) => tabs(items, tab[page], (id) => { tab[page] = id; render(); });
 
 let renderCount = 0;
@@ -209,14 +209,56 @@ function returnDialog(sale) {
 }
 
 // ---------- clienti e spese ----------
-pages.clienti = (view) => {
+pages.clienti = async (view) => {
   const add = () => contactDialog('customers');
   view.append(header('Clienti', 'Facoltativi: se scegli il cliente in cassa, qui vedi quanto ha comprato.', button('Nuovo cliente', add, 'primary', 'piu')),
-    card(S.customers.length ? table(['Cliente', 'Telefono', 'Email', 'Note', '>Acquisti', '>Speso', 'Ultimo'], S.customers.map((c) => h('tr', { class: 'click', onclick: () => contactDialog('customers', c) },
+    tabBar('clienti', [['tutti', 'Tutti'], ['workshop', 'Clienti workshop']]));
+  if (tab.clienti === 'workshop') return workshopCustomers(view);
+  view.append(card(S.customers.length ? table(['Cliente', 'Telefono', 'Email', 'Note', '>Acquisti', '>Speso', 'Ultimo'], S.customers.map((c) => h('tr', { class: 'click', onclick: () => contactDialog('customers', c) },
       h('td', {}, itemCell(null, c.name)), h('td', {}, c.phone), h('td', {}, c.email), h('td', { class: 'mute' }, c.notes),
       h('td', { class: 'r' }, c.sales), h('td', { class: 'r' }, money(c.spent)), h('td', { class: 'mute' }, dateIt(c.last).slice(0, 10)))))
       : empty('clienti', 'Nessun cliente registrato.', button('Nuovo cliente', add, 'primary'))));
 };
+
+// I filtri restano mentre si aprono e si salvano le schede.
+const customerFilter = { text: '', workshop: '', payment: '' };
+async function workshopCustomers(view) {
+  const workshops = await api('/api/workshops');
+  const people = new Map(S.customers.map((c) => [c.id, { c, bookings: [] }]));
+  for (const w of workshops) for (const b of w.bookings) people.get(b.customer_id)?.bookings.push({ ...b, workshop: w });
+  const list = [...people.values()].filter((p) => p.bookings.length);
+  const out = h('div', {});
+  const text = input(customerFilter.text, { placeholder: 'Nome, telefono, email, contatti…', type: 'search' });
+  const which = select([['', 'Tutti i workshop'], ...workshops.map((w) => [w.id, w.title])], customerFilter.workshop);
+  const payment = select([['', 'Tutti'], ['due', 'Da saldare'], ['ok', 'In regola']], customerFilter.payment);
+  const draw = () => {
+    Object.assign(customerFilter, { text: text.value, workshop: which.value, payment: payment.value });
+    const words = searchText(text.value).split(' ').filter(Boolean);
+    const rows = list.map(({ c, bookings }) => {
+      const shown = bookings.filter((b) => !which.value || b.workshop.id === Number(which.value));
+      return {
+        c, shown,
+        paid: shown.reduce((s, b) => s + b.paid, 0),
+        due: shown.reduce((s, b) => s + (b.workshop.cancelled_at ? 0 : Math.max(0, b.due - b.paid)), 0),
+        hay: searchText([c.name, c.phone, c.email, ...bookings.map((b) => b.contact)].join(' ')),
+      };
+    }).filter((r) => r.shown.length && words.every((x) => r.hay.includes(x))
+      && (!payment.value || (payment.value === 'due' ? r.due > 0 : r.due === 0)));
+    out.replaceChildren(h('p', { class: 'mute' }, rows.length === 1 ? '1 persona' : `${rows.length} persone`),
+      table(['Cliente', 'Contatti', 'Workshop', '>Pagato', '>Da pagare'], rows.map((r) => h('tr', { class: 'click', onclick: () => contactDialog('customers', r.c) },
+        h('td', {}, itemCell(null, r.c.name)),
+        h('td', {}, r.c.phone || '—', h('div', { class: 'mute' }, [r.c.email, r.shown.at(-1).contact].filter(Boolean).join(' · '))),
+        h('td', {}, r.shown.map((b) => h('div', {}, h('a', { href: '#workshop/' + b.workshop.id, style: 'color:var(--accent)', onclick: (e) => e.stopPropagation() }, b.workshop.title),
+          b.cancelled_at || b.workshop.cancelled_at ? h('span', { class: 'mute' }, '  annullato') : null))),
+        h('td', { class: 'r' }, money(r.paid)), h('td', { class: 'r' }, r.due ? badge(money(r.due), 'warn') : '—'))), 'Nessuna persona con questi filtri.'));
+  };
+  text.addEventListener('input', draw);
+  which.addEventListener('change', draw);
+  payment.addEventListener('change', draw);
+  view.append(card(list.length ? [h('div', { class: 'filters' }, field('Cerca', text, 'double'), field('Workshop', which, 'double'), field('Pagamento', payment)), out]
+    : empty('clienti', 'Qui compaiono da soli gli iscritti ai workshop.', button('Vai ai workshop', () => { location.hash = 'workshop'; }, 'primary'))));
+  if (list.length) draw();
+}
 
 const EXPENSE_TYPES = ['Affitto', 'Utenze', 'Stipendi', 'Tasse', 'Forniture', 'Marketing', 'Manutenzione', 'Altro'];
 pages.spese = async (view) => {

@@ -138,18 +138,64 @@ function workshopDialog(w) {
   if (!w) f.title.focus();
 }
 
+// Cerca fra i clienti e restituisce anche i dati dell'ultima iscrizione, per compilare il modulo da solo.
+function customerPicker(w, onPick) {
+  const results = h('div', { class: 'results' });
+  const box = h('input', { class: 'scan', placeholder: 'Già cliente? Cerca per nome, telefono o email…', autocomplete: 'off' });
+  const chosen = h('p', { class: 'mute' });
+  let history = [];
+  api('/api/workshops').then((list) => { history = list.flatMap((x) => x.bookings.map((bk) => ({ ...bk, workshop: x }))).sort((a, b) => a.id - b.id); }).catch(() => {});
+  const fill = (c) => {
+    const mine = history.filter((bk) => bk.customer_id === c.id);
+    const last = mine.at(-1);
+    const sameName = last && [last.first_name, last.last_name].filter(Boolean).join(' ') === c.name;
+    const [first, ...rest] = c.name.trim().split(/\s+/);
+    onPick(c, {
+      first_name: sameName ? last.first_name : first, last_name: sameName ? last.last_name : rest.join(' '),
+      phone: c.phone, email: c.email, contact: mine.findLast((bk) => bk.contact)?.contact, note: mine.findLast((bk) => bk.note)?.note,
+    });
+    box.value = ''; results.replaceChildren();
+    chosen.textContent = `Dati compilati da ${c.name}: controllali e premi Aggiungi.`;
+  };
+  let matches = [];
+  box.addEventListener('input', () => {
+    const words = searchText(box.value).split(' ').filter(Boolean);
+    matches = words.length ? S.customers.filter((c) => {
+      const hay = searchText(`${c.name} ${c.phone || ''} ${c.email || ''}`);
+      return words.every((x) => hay.includes(x));
+    }).slice(0, 8) : [];
+    results.replaceChildren(...matches.map((c) => h('button', { type: 'button', onclick: () => fill(c) },
+      h('span', {}, c.name, h('div', { class: 'mute' }, [c.phone, c.email].filter(Boolean).join(' · '))),
+      history.some((bk) => bk.customer_id === c.id && bk.workshop.id === w.id && !bk.cancelled_at) ? badge('già iscritto', 'warn') : null)));
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && box.value) { e.preventDefault(); box.value = ''; results.replaceChildren(); }
+    if (e.key === 'Enter') { e.preventDefault(); if (matches.length && box.value) fill(matches[0]); }
+  });
+  return h('div', { class: 'section' }, box, results, chosen);
+}
+
 function bookingDialog(w, b) {
   const keys = [['first_name', 'Nome *'], ['last_name', 'Cognome'], ['phone', 'Telefono'], ['email', 'Email'], ['contact', 'Altri contatti'], ['note', 'Note']];
   const f = Object.fromEntries(keys.map(([k]) => [k, input(b?.[k])]));
   f.contact.placeholder = 'es. Instagram, contatto di un familiare';
   f.note.placeholder = 'es. allergie, livello, richieste';
   const price = input(decimal(b?.price), { inputMode: 'decimal', placeholder: decimal(w.price) });
+  let customerId = null;
+  const finder = !b && S.customers.length ? customerPicker(w, (c, data) => {
+    customerId = c.id;
+    for (const [k] of keys) f[k].value = data[k] || '';
+    price.focus();
+  }) : null;
+  // Se dopo la scelta si cambia il nome, è un'altra persona.
+  for (const k of ['first_name', 'last_name']) f[k].addEventListener('input', () => { customerId = null; });
   let dlg;
   const openSale = guard(async (id) => { const sale = await api('/api/sales/' + id); dlg.close(); saleDialog(sale); });
-  const act = (url, body, method, msg) => async () => { await api(url, body, method); dlg.close(); await render(); toast(msg); };
+  const act = (url, body, method, msg) => async () => { await api(url, body, method); dlg.close(); await refresh(); toast(msg); };
   dlg = modal(b ? personName(b) : 'Nuovo iscritto', h('div', {},
     !b && seatsLeft(w) !== null && seatsLeft(w) <= 0 ? h('div', { class: 'banner' }, `I ${w.capacity} posti sono già occupati: questa persona sarà in più.`) : null,
     b ? h('div', { class: 'row', style: 'margin-bottom:14px' }, badge(`Inserita il ${dateIt(b.created_at)}`), b.cancelled_at ? badge(`Annullata il ${day(b.cancelled_at)}`, 'bad') : null) : null,
+    finder,
     h('div', { class: 'section' }, h('div', { class: 'form' }, keys.map(([k, l]) => field(l, f[k], k === 'note' || k === 'contact' ? 'wide' : '')),
       field('Prezzo per questa persona €', price)), h('p', { class: 'mute', style: 'margin-bottom:0' }, 'Lascia vuoto il prezzo se paga quello normale.')),
     b?.payments.length ? h('div', { class: 'section' }, h('h3', { style: 'margin-bottom:8px' }, 'Pagamenti'),
@@ -162,11 +208,11 @@ function bookingDialog(w, b) {
         act(`/api/bookings/${b.id}/cancel`, { cancelled: true }, 'POST', 'Prenotazione annullata'), 'Annulla la prenotazione'), 'danger'),
     b.payments.length ? null : button('Elimina', () => confirmBox('Eliminare l’iscritto?', `${personName(b)} verrà eliminato dall’elenco.`, act('/api/bookings/' + b.id, null, 'DELETE', 'Eliminato'), 'Elimina'), 'danger')].filter(Boolean) : [],
     onSave: async () => {
-      await api('/api/bookings', { id: b?.id, workshop_id: w.id, ...Object.fromEntries(keys.map(([k]) => [k, f[k].value])), price: price.value.trim() === '' ? null : cents(price.value) });
-      await render(); toast(b ? 'Salvato' : 'Iscritto aggiunto');
+      await api('/api/bookings', { id: b?.id, workshop_id: w.id, customer_id: customerId, ...Object.fromEntries(keys.map(([k]) => [k, f[k].value])), price: price.value.trim() === '' ? null : cents(price.value) });
+      await refresh(); toast(b ? 'Salvato' : 'Iscritto aggiunto');
     },
   });
-  if (!b) f.first_name.focus();
+  if (!b) (finder?.querySelector('input') || f.first_name).focus();
 }
 
 function payDialog(w, b) {

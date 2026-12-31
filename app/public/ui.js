@@ -1,6 +1,6 @@
 'use strict';
 // Funzioni comuni. I dati entrano sempre nella pagina come testo, mai come HTML.
-const APP_VERSION = 8; // uguale a VERSION in server.js
+const APP_VERSION = 9; // uguale a VERSION in server.js
 const S = { settings: {}, categories: [], suppliers: [], customers: [], products: [], lossReasons: [], boughtFrom: {} };
 const pages = {};
 
@@ -150,6 +150,9 @@ function confirmBox(title, message, action, label = 'Conferma') {
 }
 
 // ---------- pezzi di interfaccia ----------
+// Per cercare senza badare a maiuscole, accenti e spazi doppi.
+const searchText = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
 function field(label, input, cls) { return h('label', { class: 'field' + (cls ? ' ' + cls : '') }, label, input); }
 function input(value = '', attrs = {}) { const el = h('input', attrs); el.value = value ?? ''; return el; }
 function select(options, value, attrs = {}) {
